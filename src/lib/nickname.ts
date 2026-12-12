@@ -144,7 +144,7 @@ export const NICKNAME_ADJECTIVES: readonly string[] = [
  * spaces, hyphens and underscores. Validated on the normalized form
  * (trimmed, whitespace runs collapsed), length 2–24.
  */
-const NICKNAME_PATTERN = /^[a-z0-9áéíóúñüA-Z0-9ÁÉÍÓÚÑÜ_ -]{2,24}$/u
+const NICKNAME_PATTERN = /^[a-z0-9áéíóúñüA-Z0-9ÁÉÍÓÚÑÜءآأؤإئابةتثجحخدذرزژسشصضطظعغفقكلمنوهىييپچکگی۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩_ -]{2,24}$/u
 
 /** Trims and collapses whitespace runs into single spaces (RF-01). */
 export function normalizeNickname(nickname: string): string {
