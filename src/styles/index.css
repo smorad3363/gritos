@@ -507,3 +507,9 @@ body {
     }
   }
 }
+
+html[dir=rtl] body { font-family: Tahoma, Arial, sans-serif; }
+html[dir=rtl] textarea, html[dir=rtl] input { text-align: start; }
+html[dir=rtl] .text-left { text-align: start; }
+html[dir=rtl] .text-right { text-align: end; }
+html[dir=rtl] code, html[dir=rtl] pre, html[dir=rtl] .font-mono { direction: ltr; unicode-bidi: isolate; }
