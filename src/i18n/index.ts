@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { useSettingsStore } from '../stores/useSettingsStore'
 import { en, type TranslationKey, type Translations } from './en'
 import { es } from './es'
+import { fa } from './fa'
 
 export type { TranslationKey, Translations } from './en'
 
@@ -20,7 +21,7 @@ export type { TranslationKey, Translations } from './en'
  */
 
 /** The locales the app ships. */
-export type Locale = 'en' | 'es'
+export type Locale = 'en' | 'es' | 'fa'
 
 /**
  * The persisted user choice. `'auto'` follows the browser language
@@ -30,7 +31,7 @@ export type Locale = 'en' | 'es'
 export type LanguageSetting = Locale | 'auto'
 
 /** Both dictionaries, sync-loaded — indexed by resolved locale. */
-const DICTIONARIES: Record<Locale, Translations> = { en, es }
+const DICTIONARIES: Record<Locale, Translations> = { en, es, fa }
 
 /**
  * Pure locale resolution, testable in isolation: an explicit `'en'`/`'es'`
@@ -42,8 +43,9 @@ export function resolveLocale(
   setting: LanguageSetting,
   navigatorLanguage: string | undefined,
 ): Locale {
-  if (setting === 'en' || setting === 'es') return setting
-  return (navigatorLanguage ?? '').toLowerCase().startsWith('es') ? 'es' : 'en'
+  if (setting === 'en' || setting === 'es' || setting === 'fa') return setting
+  void navigatorLanguage
+  return 'fa'
 }
 
 /**
@@ -97,7 +99,7 @@ export function setLocale(language: LanguageSetting): void {
   const navigatorLanguage = typeof navigator !== 'undefined' ? navigator.language : undefined
   const locale = resolveLocale(language, navigatorLanguage)
   useLocaleStore.setState({ locale })
-  if (typeof document !== 'undefined') document.documentElement.lang = locale
+  if (typeof document !== 'undefined') { document.documentElement.lang = locale; document.documentElement.dir = locale === 'fa' ? 'rtl' : 'ltr' }
 }
 
 /**
