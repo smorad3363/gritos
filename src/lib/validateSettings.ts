@@ -83,7 +83,7 @@ const THEMES: readonly ThemeChoice[] = ['light', 'dark', 'system']
 /**
  * Issue #119 — the only UI-language values the app knows.
  */
-const LANGUAGES: readonly LanguageSetting[] = ['en', 'es', 'auto']
+const LANGUAGES: readonly LanguageSetting[] = ['en', 'es', 'fa', 'auto']
 
 /** Audit C10 — the only text-size values the app knows (Small/Medium/Large). */
 const TEXT_SIZES: readonly TextSizeChoice[] = ['s', 'm', 'l']
