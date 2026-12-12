@@ -58,4 +58,5 @@ export const LANGUAGE_OPTIONS: {
   { value: 'auto', labelKey: 'settings.languageAuto', label: '' },
   { value: 'en', labelKey: null, label: 'English' },
   { value: 'es', labelKey: null, label: 'Español' },
+  { value: 'fa', labelKey: null, label: 'فارسی' },
 ]
