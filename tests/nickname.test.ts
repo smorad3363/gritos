@@ -65,6 +65,7 @@ describe('isValidNickname (RF-01: 2–24, letters/numbers/space/hyphen/underscor
     expect(isValidNickname('luna cauta')).toBe(true)
     expect(isValidNickname('torre_9')).toBe(true)
     expect(isValidNickname('bufón-si')).toBe(true) // accents allowed
+    expect(isValidNickname('سجاد ۱۲')).toBe(true)
     expect(isValidNickname('NIÑO-99')).toBe(true) // case-insensitive charset
   })
 
