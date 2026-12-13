@@ -54,6 +54,8 @@ with db() as c:
         c.execute("ALTER TABLE sessions ADD COLUMN room_id TEXT NOT NULL DEFAULT 'default'")
     if "deleted_at" not in {r["name"] for r in c.execute("PRAGMA table_info(messages)")}:
         c.execute("ALTER TABLE messages ADD COLUMN deleted_at INTEGER")
+    if "kicked_at" not in {r["name"] for r in c.execute("PRAGMA table_info(messages)")}:
+        c.execute("ALTER TABLE messages ADD COLUMN kicked_at INTEGER")
     c.execute("CREATE INDEX IF NOT EXISTS messages_room ON messages(room_id,id)")
     c.execute("CREATE INDEX IF NOT EXISTS sessions_room ON sessions(room_id,until)")
 KEY=(DATA/"room.key").read_text().strip()
@@ -77,7 +79,7 @@ def room_code(c,value):
     if code in (KEY,ADMIN_KEY) or c.execute("SELECT 1 FROM rooms WHERE password_hash=?",(room_hash(code),)).fetchone():raise Error(409,"این رمز از قبل استفاده شده است.")
     return code
 def list_rooms(c):
-    return [dict(r) for r in c.execute("SELECT r.id,r.name,r.active,r.created,(SELECT COUNT(*) FROM room_members m WHERE m.room_id=r.id AND m.named=1) AS members,EXISTS(SELECT 1 FROM messages m WHERE m.room_id=r.id AND m.deleted_at IS NULL AND m.uid<>'admin' AND (m.recipient IS NULL OR m.recipient='admin') AND NOT EXISTS(SELECT 1 FROM message_reads mr WHERE mr.message_id=m.id AND mr.uid='admin')) AS unread FROM rooms r ORDER BY r.created,r.id")]
+    return [dict(r) for r in c.execute("SELECT r.id,r.name,r.active,r.created,(SELECT COUNT(*) FROM room_members m WHERE m.room_id=r.id AND m.named=1) AS members,EXISTS(SELECT 1 FROM messages m WHERE m.room_id=r.id AND m.deleted_at IS NULL AND m.kicked_at IS NULL AND m.uid<>'admin' AND (m.recipient IS NULL OR m.recipient='admin') AND NOT EXISTS(SELECT 1 FROM message_reads mr WHERE mr.message_id=m.id AND mr.uid='admin')) AS unread FROM rooms r ORDER BY r.created,r.id")]
 def purge_messages(c,where,args):
     files=[r["body"] for r in c.execute("SELECT body FROM messages WHERE kind='media' AND "+where,args) if re.fullmatch(r"[a-f0-9]{64}",r["body"])]
     c.execute("DELETE FROM media_views WHERE message_id IN (SELECT id FROM messages WHERE "+where+")",args)
@@ -120,7 +122,7 @@ def media_type(buf):
     return None
 
 class Error(Exception):
-    def __init__(self,status,msg): self.status=status; self.msg=msg
+    def __init__(self,status,msg,code=None): self.status=status; self.msg=msg; self.code=code
 class Handler(BaseHTTPRequestHandler):
     server_version="Server"
     sys_version=""
@@ -224,7 +226,8 @@ class Handler(BaseHTTPRequestHandler):
                         if member and member["named"]:
                             uid,nick=member["uid"],member["nick"]
                         else:
-                            nick=clean_nick(a.get("nick") or (identity["nick"] if identity and identity["named"] else ""))
+                            if not str(a.get("nick") or "").strip():raise Error(422,"نام را وارد کنید.", "name_required")
+                            nick=clean_nick(a.get("nick"))
                             uid=identity["uid"] if identity else secrets.token_hex(16)
                             if c.execute("SELECT 1 FROM room_members WHERE room_id=? AND lower(nick)=lower(?) AND named=1 AND uid<>?",(rid,nick,uid)).fetchone():
                                 raise Error(422,"این نام در این روم قبلاً انتخاب شده است.")
@@ -296,7 +299,7 @@ class Handler(BaseHTTPRequestHandler):
                 with db() as c:
                     peer=target_for(c,s,peer,room)
                     args=[s["uid"],s["uid"],room]
-                    sql="SELECT m.*, EXISTS(SELECT 1 FROM media_views v WHERE v.message_id=m.id AND v.uid=?) AS seen, EXISTS(SELECT 1 FROM message_reads rr WHERE rr.message_id=m.id AND rr.uid=?) AS read_by_me, EXISTS(SELECT 1 FROM message_reads rr WHERE rr.message_id=m.id AND rr.uid<>m.uid AND (m.recipient IS NULL OR rr.uid=m.recipient)) AS read_by_other FROM messages m WHERE m.room_id=? AND "
+                    sql="SELECT m.*, EXISTS(SELECT 1 FROM media_views v WHERE v.message_id=m.id AND v.uid=?) AS seen, EXISTS(SELECT 1 FROM message_reads rr WHERE rr.message_id=m.id AND rr.uid=?) AS read_by_me, EXISTS(SELECT 1 FROM message_reads rr WHERE rr.message_id=m.id AND rr.uid<>m.uid AND (m.recipient IS NULL OR rr.uid=m.recipient)) AS read_by_other FROM messages m WHERE m.room_id=? AND m.kicked_at IS NULL AND "
                     if peer:
                         sql+="((m.uid=? AND m.recipient=?) OR (m.uid=? AND m.recipient=?))"
                         args.extend([s["uid"],peer,peer,s["uid"]])
@@ -310,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
                     groups=list_rooms(c) if admin else []
                     pending=[]
                     if not before:
-                        unread_sql="SELECT CASE WHEN m.recipient IS NULL THEN '' ELSE m.uid END AS uid, MAX(m.id) AS latest FROM messages m WHERE m.room_id=? AND m.deleted_at IS NULL AND m.uid<>? AND (m.recipient IS NULL OR m.recipient=?) AND NOT EXISTS(SELECT 1 FROM message_reads rr WHERE rr.message_id=m.id AND rr.uid=?)"
+                        unread_sql="SELECT CASE WHEN m.recipient IS NULL THEN '' ELSE m.uid END AS uid, MAX(m.id) AS latest FROM messages m WHERE m.room_id=? AND m.deleted_at IS NULL AND m.kicked_at IS NULL AND m.uid<>? AND (m.recipient IS NULL OR m.recipient=?) AND NOT EXISTS(SELECT 1 FROM message_reads rr WHERE rr.message_id=m.id AND rr.uid=?)"
                         unread_args=[room]+[s["uid"]]*3
                         if not admin:
                             unread_sql+=" AND (m.expires IS NULL OR m.expires>?)";unread_args.append(now())
@@ -326,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
                 uid=s["uid"]; t=now()
                 if ids:
                     marks=",".join("?" for _ in ids)
-                    sql="INSERT OR IGNORE INTO message_reads(message_id,uid,read_at) SELECT id,?,? FROM messages WHERE room_id=? AND deleted_at IS NULL AND id IN ("+marks+") AND uid<>? AND (recipient IS NULL OR recipient=?)"
+                    sql="INSERT OR IGNORE INTO message_reads(message_id,uid,read_at) SELECT id,?,? FROM messages WHERE room_id=? AND deleted_at IS NULL AND kicked_at IS NULL AND id IN ("+marks+") AND uid<>? AND (recipient IS NULL OR recipient=?)"
                     args=[uid,t,room,*ids,uid,uid]
                     if uid!=ADMIN_UID:
                         sql+=" AND (expires IS NULL OR expires>?)";args.append(t)
@@ -357,10 +360,11 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute("BEGIN IMMEDIATE");require_session(c,s)
                     if not c.execute("SELECT 1 FROM room_members WHERE room_id=? AND uid=?",(room,uid)).fetchone():raise Error(404,"کاربر پیدا نشد.")
                     c.execute("DELETE FROM sessions WHERE room_id=? AND uid=?",(room,uid))
+                    c.execute("UPDATE room_members SET named=0 WHERE room_id=? AND uid=?",(room,uid))
                     where="room_id=? AND (uid=? OR recipient=?)";args=(room,uid,uid)
                     files=[]
                     if a.get("permanent") is True:files=purge_messages(c,where,args)
-                    else:c.execute("UPDATE messages SET deleted_at=? WHERE "+where,(now(),*args))
+                    else:c.execute("UPDATE messages SET deleted_at=?,kicked_at=? WHERE "+where,(now(),now(),*args))
                     c.execute("UPDATE rooms SET revision=revision+1 WHERE id=?",(room,))
                 remove_media(files)
                 self.out(200,{"ok":True});return
@@ -369,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:before=int(q.get("before",["0"])[0])
                 except ValueError:raise Error(400,"درخواست نامعتبر")
                 with db() as c:
-                    sql="SELECT id,nick,mime,size,created,expires,deleted_at FROM messages WHERE room_id=? AND kind='media'"
+                    sql="SELECT id,nick,mime,size,created,expires,deleted_at FROM messages WHERE room_id=? AND kicked_at IS NULL AND kind='media'"
                     args=[room]
                     if before:sql+=" AND id<?";args.append(before)
                     rows=c.execute(sql+" ORDER BY id DESC LIMIT 101",args).fetchall()
@@ -442,7 +446,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             raise Error(404,"پیدا نشد.")
         except Error as e:
-            try: self.out(e.status,{"error":e.msg})
+            try: self.out(e.status,{"error":e.msg,"code":e.code})
             except (BrokenPipeError,ConnectionResetError): pass
         except (BrokenPipeError,ConnectionResetError): pass
         except Exception as e:
