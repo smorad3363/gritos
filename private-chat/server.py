@@ -20,6 +20,7 @@ QUOTA=2*1024**3
 UPLOAD_LOCK=threading.Lock()
 LIMIT_LOCK=threading.Lock()
 ATTEMPTS={}
+ACCOUNT_ATTEMPTS={}
 def db():
     c=sqlite3.connect(DB,timeout=15)
     c.row_factory=sqlite3.Row
@@ -58,6 +59,12 @@ with db() as c:
         c.execute("ALTER TABLE messages ADD COLUMN kicked_at INTEGER")
     c.execute("CREATE INDEX IF NOT EXISTS messages_room ON messages(room_id,id)")
     c.execute("CREATE INDEX IF NOT EXISTS sessions_room ON sessions(room_id,until)")
+    c.execute("CREATE TABLE IF NOT EXISTS accounts(uid TEXT PRIMARY KEY,phone TEXT UNIQUE NOT NULL,salt TEXT NOT NULL,password_hash TEXT NOT NULL,created INTEGER NOT NULL)")
+    first_approval=c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='admissions'").fetchone() is None
+    c.execute("CREATE TABLE IF NOT EXISTS admissions(room_id TEXT NOT NULL,uid TEXT NOT NULL,kind TEXT NOT NULL,status TEXT NOT NULL,requested INTEGER NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(room_id,uid))")
+    c.execute("CREATE INDEX IF NOT EXISTS admissions_status ON admissions(room_id,status)")
+    if first_approval:
+        c.execute("DELETE FROM sessions WHERE uid<>'admin'")
 KEY=(DATA/"room.key").read_text().strip()
 ADMIN_KEY=(DATA/"admin.key").read_text().strip()
 ADMIN_UID="admin"
@@ -78,8 +85,32 @@ def room_code(c,value):
     if not 8<=len(code)<=128 or code.strip()!=code or any(ord(x)<32 for x in code):raise Error(422,"رمز روم باید ۸ تا ۱۲۸ کاراکتر باشد.")
     if code in (KEY,ADMIN_KEY) or c.execute("SELECT 1 FROM rooms WHERE password_hash=?",(room_hash(code),)).fetchone():raise Error(409,"این رمز از قبل استفاده شده است.")
     return code
+def normalize_phone(value):
+    phone=unicodedata.normalize("NFKC",str(value or "")).translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩","01234567890123456789"))
+    phone=re.sub(r"[ ()-]","",phone)
+    if phone.startswith("0098"):phone="+98"+phone[4:]
+    elif re.fullmatch(r"09[0-9]{9}",phone):phone="+98"+phone[1:]
+    elif re.fullmatch(r"989[0-9]{9}",phone):phone="+"+phone
+    if not re.fullmatch(r"\+?[0-9]{8,15}",phone):raise Error(422,"شماره نامعتبر است.")
+    return phone
+def password_digest(password,salt):
+    return hashlib.pbkdf2_hmac("sha256",password.encode(),bytes.fromhex(salt),310000).hex()
+def account_password(value):
+    if not isinstance(value,str) or not 8<=len(value)<=128:raise Error(422,"رمز شخصی حداقل ۸ کاراکتر باشد.")
+    return value
+def check_account_limit(ip,phone):
+    with LIMIT_LOCK:
+        if len(ACCOUNT_ATTEMPTS)>10000:ACCOUNT_ATTEMPTS.clear()
+        for k in ("ip:"+ip,"phone:"+phone):
+            t,count=ACCOUNT_ATTEMPTS.get(k,(now(),0))
+            if now()-t<300 and count>=10:raise Error(429,"چند دقیقه دیگر تلاش کنید.")
+def fail_account(ip,phone):
+    with LIMIT_LOCK:
+        for k in ("ip:"+ip,"phone:"+phone):
+            t,count=ACCOUNT_ATTEMPTS.get(k,(now(),0))
+            ACCOUNT_ATTEMPTS[k]=(t,count+1) if now()-t<300 else (now(),1)
 def list_rooms(c):
-    return [dict(r) for r in c.execute("SELECT r.id,r.name,r.active,r.created,(SELECT COUNT(*) FROM room_members m WHERE m.room_id=r.id AND m.named=1) AS members,EXISTS(SELECT 1 FROM messages m WHERE m.room_id=r.id AND m.deleted_at IS NULL AND m.kicked_at IS NULL AND m.uid<>'admin' AND (m.recipient IS NULL OR m.recipient='admin') AND NOT EXISTS(SELECT 1 FROM message_reads mr WHERE mr.message_id=m.id AND mr.uid='admin')) AS unread FROM rooms r ORDER BY r.created,r.id")]
+    return [dict(r) for r in c.execute("SELECT r.id,r.name,r.active,r.created,(SELECT COUNT(*) FROM room_members m WHERE m.room_id=r.id AND m.named=1) AS members,EXISTS(SELECT 1 FROM messages m WHERE m.room_id=r.id AND m.deleted_at IS NULL AND m.kicked_at IS NULL AND m.uid<>'admin' AND (m.recipient IS NULL OR m.recipient='admin') AND NOT EXISTS(SELECT 1 FROM message_reads mr WHERE mr.message_id=m.id AND mr.uid='admin')) AS unread,(SELECT COUNT(*) FROM admissions a WHERE a.room_id=r.id AND a.status='pending') AS requests FROM rooms r ORDER BY r.created,r.id")]
 def purge_messages(c,where,args):
     files=[r["body"] for r in c.execute("SELECT body FROM messages WHERE kind='media' AND "+where,args) if re.fullmatch(r"[a-f0-9]{64}",r["body"])]
     c.execute("DELETE FROM media_views WHERE message_id IN (SELECT id FROM messages WHERE "+where+")",args)
@@ -101,7 +132,7 @@ def target_for(c,session,value,room):
     if not value:return None
     if not isinstance(value,str):raise Error(400,"گیرنده نامعتبر است.")
     if session["uid"]==ADMIN_UID:
-        if not re.fullmatch(r"[a-f0-9]{32}",value) or not c.execute("SELECT 1 FROM room_members WHERE uid=? AND room_id=? AND named=1",(value,room)).fetchone():
+        if not re.fullmatch(r"[a-f0-9]{32}",value) or not c.execute("SELECT 1 FROM room_members m JOIN admissions a ON a.room_id=m.room_id AND a.uid=m.uid WHERE m.uid=? AND m.room_id=? AND m.named=1 AND a.status='approved'",(value,room)).fetchone():
             raise Error(404,"کاربر پیدا نشد.")
     elif value!=ADMIN_UID:raise Error(403,"ارسال خصوصی فقط به مدیر مجاز است.")
     return value
@@ -207,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise Error(403,"کد ورود اشتباه است.")
                     ATTEMPTS.pop(ip,None)
                 token="v2."+secrets.token_urlsafe(32)
-                extra=None
+                extra=None; status="approved"
                 with db() as c:
                     c.execute("BEGIN IMMEDIATE")
                     rid=selected["id"]
@@ -216,29 +247,61 @@ class Handler(BaseHTTPRequestHandler):
                     if is_admin:
                         uid,nick=ADMIN_UID,ADMIN_NICK
                     else:
-                        cookies=SimpleCookie()
-                        try: cookies.load(self.headers.get("Cookie",""))
-                        except Exception: cookies=SimpleCookie()
-                        device=cookies["__Host-chat_identity"].value if "__Host-chat_identity" in cookies else ""
-                        if not re.fullmatch(r"[A-Za-z0-9_-]{43}",device): device=secrets.token_urlsafe(32)
-                        identity=c.execute("SELECT uid,nick,named FROM identities WHERE device_hash=?",(digest(device),)).fetchone()
-                        member=c.execute("SELECT * FROM room_members WHERE room_id=? AND uid=?",(rid,identity["uid"])).fetchone() if identity else None
-                        if member and member["named"]:
-                            uid,nick=member["uid"],member["nick"]
-                        else:
-                            if not str(a.get("nick") or "").strip():raise Error(422,"نام را وارد کنید.", "name_required")
-                            nick=clean_nick(a.get("nick"))
+                        mode=a.get("mode","guest")
+                        if mode not in ("guest","member","register"):raise Error(400,"روش ورود نامعتبر است.")
+                        kind="guest" if mode=="guest" else "member"
+                        if mode=="guest":
+                            cookies=SimpleCookie()
+                            try: cookies.load(self.headers.get("Cookie",""))
+                            except Exception: cookies=SimpleCookie()
+                            device=cookies["__Host-chat_identity"].value if "__Host-chat_identity" in cookies else ""
+                            if not re.fullmatch(r"[A-Za-z0-9_-]{43}",device):device=secrets.token_urlsafe(32)
+                            identity=c.execute("SELECT uid FROM identities WHERE device_hash=?",(digest(device),)).fetchone()
                             uid=identity["uid"] if identity else secrets.token_hex(16)
+                            extra={"Set-Cookie":f"__Host-chat_identity={device}; Path=/; Max-Age={IDENTITY_TTL}; Secure; HttpOnly; SameSite=Strict"}
+                        else:
+                            phone=normalize_phone(a.get("phone"))
+                            password=account_password(a.get("password"))
+                            check_account_limit(ip,phone)
+                            acc=c.execute("SELECT * FROM accounts WHERE phone=?",(phone,)).fetchone()
+                            if mode=="register":
+                                if acc:raise Error(409,"این شماره قبلاً ثبت شده است.","account_exists")
+                                clean_nick(a.get("nick"))
+                                uid=secrets.token_hex(16);salt=secrets.token_hex(16)
+                                c.execute("INSERT INTO accounts(uid,phone,salt,password_hash,created) VALUES (?,?,?,?,?)",(uid,phone,salt,password_digest(password,salt),t))
+                            else:
+                                salt=acc["salt"] if acc else "0"*32
+                                hashed=password_digest(password,salt)
+                                if not acc or not hmac.compare_digest(hashed,acc["password_hash"]):
+                                    fail_account(ip,phone)
+                                    raise Error(403,"شماره یا رمز شخصی اشتباه است.")
+                                uid=acc["uid"]
+                        member=c.execute("SELECT * FROM room_members WHERE room_id=? AND uid=?",(rid,uid)).fetchone()
+                        if member and member["named"]:
+                            nick=member["nick"]
+                        else:
+                            if not str(a.get("nick") or "").strip():raise Error(422,"نام را وارد کنید.","name_required")
+                            nick=clean_nick(a.get("nick"))
                             if c.execute("SELECT 1 FROM room_members WHERE room_id=? AND lower(nick)=lower(?) AND named=1 AND uid<>?",(rid,nick,uid)).fetchone():
                                 raise Error(422,"این نام در این روم قبلاً انتخاب شده است.")
-                            if identity:
-                                if not identity["named"]:c.execute("UPDATE identities SET nick=?,named=1 WHERE uid=?",(nick,uid))
-                            else:c.execute("INSERT INTO identities(device_hash,uid,nick,named) VALUES (?,?,?,1)",(digest(device),uid,nick))
+                            if mode=="guest" and not identity:
+                                c.execute("INSERT INTO identities(device_hash,uid,nick,named) VALUES (?,?,?,1)",(digest(device),uid,nick))
                             c.execute("INSERT INTO room_members(room_id,uid,nick,named) VALUES (?,?,?,1) ON CONFLICT(room_id,uid) DO UPDATE SET nick=excluded.nick,named=1",(rid,uid,nick))
-                        extra={"Set-Cookie":f"__Host-chat_identity={device}; Path=/; Max-Age={IDENTITY_TTL}; Secure; HttpOnly; SameSite=Strict"}
-                    c.execute("DELETE FROM sessions WHERE until<=?",(t,))
-                    c.execute("INSERT INTO sessions(token,uid,nick,until,last_seen,room_id) VALUES (?,?,?,?,?,?)",(digest(token),uid,nick,t+SESSION_TTL,t,rid))
-                self.out(200,{"nick":nick,"token":token,"admin":is_admin,"room":rid,"room_name":selected["name"]},extra)
+                        admission=c.execute("SELECT * FROM admissions WHERE room_id=? AND uid=?",(rid,uid)).fetchone()
+                        if not admission:
+                            c.execute("INSERT INTO admissions VALUES (?,?,?,'pending',?,?)",(rid,uid,kind,t,t))
+                            status="pending"
+                        else:
+                            status=admission["status"]
+                            if status=="rejected" and a.get("retry") is True and t-admission["updated"]>=30:
+                                c.execute("UPDATE admissions SET status='pending',requested=?,updated=? WHERE room_id=? AND uid=?",(t,t,rid,uid))
+                                status="pending"
+                    if status=="approved":
+                        c.execute("DELETE FROM sessions WHERE until<=?",(t,))
+                        c.execute("INSERT INTO sessions(token,uid,nick,until,last_seen,room_id) VALUES (?,?,?,?,?,?)",(digest(token),uid,nick,t+SESSION_TTL,t,rid))
+                if status!="approved":
+                    self.out(200,{"status":status,"room_name":selected["name"]},extra);return
+                self.out(200,{"status":"approved","nick":nick,"token":token,"admin":is_admin,"room":rid,"room_name":selected["name"]},extra)
                 return
             s=self.auth(renew=(p=="/api/messages" and method=="GET"))
             if p=="/api/me" and method=="GET": self.out(200,{"nick":s["nick"]}); return
@@ -277,6 +340,7 @@ class Handler(BaseHTTPRequestHandler):
                                 if rid=="default":raise Error(400,"روم اصلی قابل حذف کامل نیست.")
                                 if a.get("confirm") is not True:raise Error(400,"تأیید حذف دائمی لازم است.")
                                 files=purge_messages(c,"room_id=?",(rid,))
+                                c.execute("DELETE FROM admissions WHERE room_id=?",(rid,))
                                 c.execute("DELETE FROM room_members WHERE room_id=?",(rid,))
                                 c.execute("DELETE FROM sessions WHERE room_id=? AND uid<>?",(rid,ADMIN_UID))
                                 c.execute("DELETE FROM rooms WHERE id=?",(rid,))
@@ -289,6 +353,21 @@ class Handler(BaseHTTPRequestHandler):
             with db() as c:
                 room_row=c.execute("SELECT * FROM rooms WHERE id=?",(room,)).fetchone()
             if not room_row or (not admin and not room_row["active"]):raise Error(401 if not admin else 404,"روم در دسترس نیست.")
+            if p=="/api/admissions":
+                if not admin:raise Error(403,"فقط مدیر")
+                if method=="POST":
+                    a=self.jbody();uid=a.get("uid");action=a.get("action")
+                    if not isinstance(uid,str) or not re.fullmatch(r"[a-f0-9]{32}",uid) or action not in ("approve","reject"):raise Error(400,"درخواست نامعتبر")
+                    with db() as c:
+                        c.execute("BEGIN IMMEDIATE");require_session(c,s)
+                        changed=c.execute("UPDATE admissions SET status=?,updated=? WHERE room_id=? AND uid=?",("approved" if action=="approve" else "rejected",now(),room,uid)).rowcount
+                        if not changed:raise Error(404,"درخواست پیدا نشد.")
+                        if action=="reject":c.execute("DELETE FROM sessions WHERE room_id=? AND uid=?",(room,uid))
+                    self.out(200,{"ok":True});return
+                if method=="GET":
+                    with db() as c:
+                        rows=c.execute("SELECT a.uid,a.kind,a.status,a.requested,m.nick,acc.phone FROM admissions a JOIN room_members m ON m.uid=a.uid AND m.room_id=a.room_id LEFT JOIN accounts acc ON acc.uid=a.uid WHERE a.room_id=? ORDER BY CASE a.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,a.requested DESC",(room,)).fetchall()
+                    self.out(200,{"requests":[dict(r) for r in rows]});return
             if p=="/api/messages" and method=="GET":
                 admin=s["uid"]==ADMIN_UID
                 q=parse_qs(urlsplit(self.path).query)
@@ -309,7 +388,7 @@ class Handler(BaseHTTPRequestHandler):
                     if before:sql+=" AND m.id<?";args.append(before)
                     rows=c.execute(sql+" ORDER BY m.id DESC LIMIT 201",args).fetchall()
                     online=c.execute("SELECT uid,nick FROM sessions WHERE room_id=? AND until>? AND last_seen>? GROUP BY uid,nick ORDER BY nick",(room,now(),now()-ONLINE_TTL)).fetchall() if admin else []
-                    users=c.execute("SELECT uid,nick FROM room_members WHERE room_id=? AND named=1 ORDER BY nick",(room,)).fetchall() if admin else []
+                    users=c.execute("SELECT m.uid,m.nick FROM room_members m JOIN admissions a ON a.room_id=m.room_id AND a.uid=m.uid WHERE m.room_id=? AND m.named=1 AND a.status='approved' ORDER BY m.nick",(room,)).fetchall() if admin else []
                     groups=list_rooms(c) if admin else []
                     pending=[]
                     if not before:
@@ -361,6 +440,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not c.execute("SELECT 1 FROM room_members WHERE room_id=? AND uid=?",(room,uid)).fetchone():raise Error(404,"کاربر پیدا نشد.")
                     c.execute("DELETE FROM sessions WHERE room_id=? AND uid=?",(room,uid))
                     c.execute("UPDATE room_members SET named=0 WHERE room_id=? AND uid=?",(room,uid))
+                    c.execute("DELETE FROM admissions WHERE room_id=? AND uid=?",(room,uid))
                     where="room_id=? AND (uid=? OR recipient=?)";args=(room,uid,uid)
                     files=[]
                     if a.get("permanent") is True:files=purge_messages(c,where,args)
