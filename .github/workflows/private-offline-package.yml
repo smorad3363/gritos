@@ -18,6 +18,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Test chat API and JavaScript
+        run: |
+          python3 private-chat/test_api.py
+          node --check private-chat/app.js
       - run: python3 private-chat/offline/build.py
       - uses: actions/upload-artifact@v4
         with:
@@ -27,8 +31,8 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -f private-chat/offline/private-offline-linux-amd64.zip
+          git add -f private-chat/install.sh private-chat/offline/private-offline-linux-amd64.zip
           if git diff --cached --quiet; then exit 0; fi
-          git commit -m 'Update private offline Linux package'
+          git commit -m 'Update matched private online and offline installers'
           git pull --rebase origin private-chat
           git push origin HEAD:private-chat
