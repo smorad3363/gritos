@@ -21,11 +21,11 @@ function showChat(nick,admin,room,name){currentNick=nick;isAdmin=!!admin;groupId
 function setLoginMode(mode,keep=false){
  loginMode=mode;loginStatus='';
  for(const [id,value] of [['modeGuest','guest'],['modeMember','member'],['modeRegister','register']]){$(id).classList.toggle('selected',mode===value);$(id).setAttribute('aria-pressed',String(mode===value));}
- $('roomCodeField').hidden=mode!=='guest';$('key').required=mode==='guest';
+ $('roomCodeField').hidden=mode!=='guest';$('key').required=mode==='guest';$('guestNoteField').hidden=mode!=='guest';
  $('accountFields').hidden=mode==='guest';$('phone').required=mode!=='guest';$('personalPassword').required=mode!=='guest';$('personalPassword').autocomplete=mode==='register'?'new-password':'current-password';
  $('nameField').hidden=mode!=='register';$('nick').required=mode==='register';
  $('loginSubmit').textContent=mode==='register'?'ثبت‌نام':'ورود';
- if(!keep){$('loginerror').textContent='';$('nick').value='';$('personalPassword').value='';}
+ if(!keep){$('loginerror').textContent='';$('nick').value='';$('personalPassword').value='';$('guestNote').value='';}
 }
 $('modeGuest').onclick=()=>setLoginMode('guest');
 $('modeMember').onclick=()=>setLoginMode('member');
@@ -33,7 +33,7 @@ $('modeRegister').onclick=()=>setLoginMode('register');
 $('loginform').addEventListener('submit',async e=>{
  e.preventDefault();const b=$('loginSubmit');b.disabled=true;$('loginerror').textContent='';
  try{
-  const result=await json('/api/login',{key:loginMode==='guest'?$('key').value:'',nick:$('nick').value,mode:loginMode,phone:$('phone').value,password:$('personalPassword').value,retry:loginStatus==='rejected'});
+  const result=await json('/api/login',{key:loginMode==='guest'?$('key').value:'',nick:$('nick').value,mode:loginMode,phone:$('phone').value,password:$('personalPassword').value,guest_note:loginMode==='guest'?$('guestNote').value:'',retry:loginStatus==='rejected'});
   if(result.status==='closed'){$('loginerror').textContent='روم بسته است.';return;}
   if(result.status==='pending'||result.status==='rejected'){
    if(loginMode==='register')setLoginMode('member',true);
@@ -41,7 +41,7 @@ $('loginform').addEventListener('submit',async e=>{
    $('loginerror').textContent=result.status==='pending'?'در انتظار تأیید مدیر':'رد شد';
    b.textContent=result.status==='pending'?'بررسی وضعیت':'درخواست دوباره';return;
   }
-  $('key').value='';$('personalPassword').value='';$('phone').value='';token=result.token;showChat(result.nick,result.admin,result.room,result.room_name);
+  $('key').value='';$('personalPassword').value='';$('phone').value='';$('guestNote').value='';token=result.token;showChat(result.nick,result.admin,result.room,result.room_name);
  }catch(err){
   $('loginerror').textContent=err.message;
   if(err.code==='name_required'){$('nameField').hidden=false;$('nick').required=true;$('nick').focus();}
@@ -199,7 +199,7 @@ async function loadAdmissions(){
    const row=document.createElement('div');row.className='file-row';const info=document.createElement('div');
    const title=document.createElement('strong');title.textContent=item.nick||'بدون نام';
    const sub=document.createElement('small');sub.textContent=[item.phone,item.room_name,({pending:'در انتظار',approved:'تأیید',rejected:'رد شده'}[item.status]||'')].filter(Boolean).join(' · ');
-   info.append(title,sub);row.append(info);
+   info.append(title,sub);if(tab==='guest'&&item.guest_note){const note=document.createElement('div');note.className='guest-note';note.textContent=item.guest_note;info.append(note);}row.append(info);
    const actions=document.createElement('div');actions.className='file-actions';let select=null;
    if(tab==='member'&&item.nick){
     select=document.createElement('select');select.setAttribute('aria-label','روم عضو');
