@@ -164,11 +164,17 @@ with tempfile.TemporaryDirectory(prefix="chat-regression-") as tmp:
         req("/api/messages",member_token,expected=401)
         r,_=req("/api/login",body=login_data)
         check(r["status"]=="rejected" and "token" not in r,"reject revokes access")
-        pending,h=req("/api/login",body={"key":"test-room-key","nick":"Rejected Guest"})
+        req("/api/login",body={"key":"test-room-key","nick":"Invalid Note","guest_note":"x"*501},expected=422)
+        pending,h=req("/api/login",body={"key":"test-room-key","nick":"Rejected Guest","guest_note":"Synthetic introduction to admin"})
         gc=h.get("Set-Cookie","").split(";")[0]
         guests=req("/api/admissions",admin)[0]["requests"]
         guest=next(x for x in guests if x["nick"]=="Rejected Guest")
         check(guest["kind"]=="guest" and guest["phone"] is None,"guest no phone")
+        check(guest["guest_note"]=="Synthetic introduction to admin","admin receives guest note")
+        check("guest_note" not in json.dumps(msg(u)),"guest note not public")
+        req("/api/admissions",u,expected=403)
+        req("/api/login",body={"key":"test-room-key","nick":"","guest_note":"Updated synthetic note"},cookie=gc)
+        check(next(x for x in req("/api/admissions",admin)[0]["requests"] if x["uid"]==guest["uid"])["guest_note"]=="Updated synthetic note","pending guest can update note")
         req("/api/admissions",admin,{"uid":guest["uid"],"action":"reject"})
         r,_=req("/api/login",body={"key":"test-room-key","nick":""},cookie=gc)
         check(r["status"]=="rejected" and "token" not in r,"guest rejection works")
