@@ -1,0 +1,34 @@
+name: Private offline package
+on:
+  workflow_dispatch:
+  push:
+    branches: [private-chat]
+    paths:
+      - 'private-chat/**'
+      - '.github/workflows/private-offline-package.yml'
+permissions:
+  contents: write
+concurrency:
+  group: private-chat-offline-package
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.repository == 'smorad3363/gritos' && github.ref == 'refs/heads/private-chat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 private-chat/offline/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-offline-linux-amd64
+          path: private-chat/offline/private-offline-linux-amd64.zip
+      - name: Save archive to private-chat branch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f private-chat/offline/private-offline-linux-amd64.zip
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m 'Update private offline Linux package'
+          git pull --rebase origin private-chat
+          git push origin HEAD:private-chat
