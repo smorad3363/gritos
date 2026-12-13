@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 let token=null, awayAt=null, epoch=0, currentNick='', isAdmin=false, peer='', roomVersion=0, roomMessages=[], people=[], online=[], pending=[], more=false, loadingOlder=false;
 let active=false, busy=false, last='', viewing=false, url=null, timer=null, viewerSerial=0, viewingMessage=null;
 let receiptBusy=false, receiptTimer=null;const confirmedReads=new Set();
-let groupId='default',groupName='روم اصلی',groups=[],adminBusy=false,decisionResolve=null,fileRows=[],fileMore=false,fileBusy=false,fileVersion=0;
+let groupId='default',groupName='روم اصلی',groups=[],adminBusy=false,decisionResolve=null,fileRows=[],fileMore=false,fileBusy=false,fileVersion=0,moderationVersion=null;
 if(location.hash||location.search)history.replaceState(null,'',location.pathname);
 if('serviceWorker' in navigator){navigator.serviceWorker.getRegistrations().then(rs=>Promise.all(rs.map(r=>r.unregister()))).catch(()=>{});}
 if('caches' in window)caches.keys().then(ks=>Promise.all(ks.map(k=>caches.delete(k)))).catch(()=>{});
@@ -14,7 +14,7 @@ async function api(path,opts={}){
 }
 function json(path,data){return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).then(r=>r.json());}
 function notice(msg=''){$('notice').textContent=msg;}
-function wipe(){closeViewer();closeAdminDialogs();groupId='default';groupName='روم اصلی';groups=[];fileRows=[];adminBusy=false;delete $('groupbar').dataset.sig;isAdmin=false;clearTimeout(receiptTimer);confirmedReads.clear();receiptBusy=false;last='';$('feed').replaceChildren();$('text').value='';$('key').value='';$('nick').value='';$('file').value='';notice();$('status').textContent='';$('online').replaceChildren();$('onlineCount').textContent='۰ نفر آنلاین';$('rooms').replaceChildren();delete $('rooms').dataset.sig;$('roomTitle').textContent='';roomVersion++;peer='';roomMessages=[];people=[];online=[];pending=[];more=false;loadingOlder=false;}
+function wipe(){closeViewer();closeAdminDialogs();groupId='default';groupName='روم اصلی';groups=[];moderationVersion=null;fileRows=[];adminBusy=false;delete $('groupbar').dataset.sig;isAdmin=false;clearTimeout(receiptTimer);confirmedReads.clear();receiptBusy=false;last='';$('feed').replaceChildren();$('text').value='';$('key').value='';$('nick').value='';$('file').value='';notice();$('status').textContent='';$('online').replaceChildren();$('onlineCount').textContent='۰ نفر آنلاین';$('rooms').replaceChildren();delete $('rooms').dataset.sig;$('roomTitle').textContent='';roomVersion++;peer='';roomMessages=[];people=[];online=[];pending=[];more=false;loadingOlder=false;}
 function showLogin(){epoch++;token=null;active=false;awayAt=null;busy=false;wipe();$('chat').hidden=true;$('login').hidden=false;}
 function showChat(nick,admin,room,name){currentNick=nick;isAdmin=!!admin;groupId=room||'default';groupName=name||'روم اصلی';peer='';$('groupbar').hidden=!isAdmin;$('groupName').textContent=groupName;renderGroups();$('presence').hidden=!isAdmin;$('export').hidden=!isAdmin;$('older').hidden=true;$('login').hidden=true;$('chat').hidden=document.hidden;$('status').textContent=nick+' · متصل';active=true;awayAt=document.hidden?Date.now():null;refresh();}
 $('loginform').addEventListener('submit',async e=>{e.preventDefault();const b=e.currentTarget.querySelector('button');b.disabled=true;$('loginerror').textContent='';try{const a=await json('/api/login',{key:$('key').value,nick:$('nick').value});$('key').value='';token=a.token;showChat(a.nick,a.admin,a.room,a.room_name);}catch(e){$('loginerror').textContent=e.message;}finally{$('key').value='';b.disabled=false;}});
@@ -39,7 +39,7 @@ function render(messages){
 }
 function queueReads(){clearTimeout(receiptTimer);receiptTimer=setTimeout(markVisible,180);}
 async function markVisible(){
- if(!active||!token||document.hidden||!document.hasFocus()||viewing||receiptBusy)return;
+ if(!active||!token||document.hidden||!document.hasFocus()||viewing||receiptBusy||document.querySelector('dialog[open]'))return;
  const feed=$('feed'),bounds=feed.getBoundingClientRect();const ids=[];
  for(const el of feed.querySelectorAll('[data-unread-id]')){const id=Number(el.dataset.unreadId);if(confirmedReads.has(id))continue;const r=el.getBoundingClientRect(),visible=Math.min(r.bottom,bounds.bottom,innerHeight)-Math.max(r.top,bounds.top,0);if(visible>=Math.min(r.height*0.5,32))ids.push(id);if(ids.length>=200)break;}
  if(!ids.length)return;receiptBusy=true;const e=epoch;
@@ -76,7 +76,7 @@ function renderGroups(){
  $('roomPassword').hidden=groupId==='default';$('roomPurge').hidden=groupId==='default';
 }
 function switchGroup(id){
- if(!isAdmin||id===groupId)return;groupId=id;groupName=groups.find(g=>g.id===id)?.name||'روم';
+ if(!isAdmin||id===groupId)return;groupId=id;groupName=groups.find(g=>g.id===id)?.name||'روم';moderationVersion=null;
  peer='';roomVersion++;last='';roomMessages=[];people=[];online=[];pending=[];more=false;
  closeViewer();closeAdminDialogs();$('text').value='';$('feed').replaceChildren();delete $('feed').dataset.loaded;delete $('rooms').dataset.sig;
  $('groupName').textContent=groupName;renderGroups();renderRooms();refresh();
@@ -125,14 +125,16 @@ async function deleteMessage(id,deleted=false){
  const e=epoch,rv=roomVersion;
  const choice=await decide('حذف پیام',isAdmin?(deleted?[['purge','حذف دائمی از سرور',true],['cancel','انصراف']]:[['hide','حذف برای همه'],['purge','حذف دائمی از سرور',true],['cancel','انصراف']]):[['hide','حذف برای همه',true],['cancel','انصراف']]);
  if(choice==='cancel'||e!==epoch||rv!==roomVersion)return;
- try{await json('/api/delete',{id,permanent:choice==='purge'});if(e!==epoch||rv!==roomVersion)return;roomMessages=roomMessages.filter(m=>m.id!==id);last='';render(roomMessages);if($('fileDialog').open)await loadFiles(true);await refresh();}
+ if(choice==='purge'&&!confirm('از دیتای فعال سرور حذف شود؟ بکاپ‌های قبلی باقی می‌مانند.'))return;
+ try{await json('/api/delete',{id,permanent:choice==='purge'});if(e!==epoch||rv!==roomVersion)return;roomMessages=[];moderationVersion=null;last='';render(roomMessages);if($('fileDialog').open)await loadFiles(true);await refresh();}
  catch(err){notice(err.message);}
 }
 $('kick').onclick=async()=>{
  if(!isAdmin||!peer)return;const uid=peer,e=epoch,rv=roomVersion;const name=people.find(u=>u.uid===uid)?.nick||'کاربر';
  const choice=await decide('اخراج '+name,[['hide','اخراج و حفظ بایگانی'],['purge','اخراج و حذف دائمی داده‌ها',true],['cancel','انصراف']]);
  if(choice==='cancel'||e!==epoch||rv!==roomVersion)return;
- try{await json('/api/kick',{uid,permanent:choice==='purge'});if(e!==epoch||rv!==roomVersion)return;roomMessages=[];last='';render([]);notice('کاربر خارج شد.');await refresh();}catch(err){notice(err.message);}
+ if(choice==='purge'&&!confirm('حذف دائمی چت‌ها و فایل‌های فعال؟ بکاپ‌های قبلی باقی می‌مانند.'))return;
+ try{await json('/api/kick',{uid,permanent:choice==='purge'});if(e!==epoch||rv!==roomVersion)return;roomMessages=[];moderationVersion=null;last='';render([]);notice('کاربر خارج شد.');await refresh();}catch(err){notice(err.message);}
 };
 function fileSize(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(1)+' KB';}
 function renderFiles(){
@@ -176,7 +178,7 @@ async function refresh(){
  try{
   const a=await (await api(roomUrl())).json();
   if(active&&e===epoch&&rv===roomVersion&&!document.hidden){
-   const old=isAdmin&&roomMessages.length&&a.messages.length?roomMessages.filter(m=>m.id<a.messages[0].id):[];
+   const old=isAdmin&&moderationVersion===a.revision&&roomMessages.length&&a.messages.length?roomMessages.filter(m=>m.id<a.messages[0].id):[];moderationVersion=a.revision;
    if(!old.length)more=a.more;roomMessages=[...old,...a.messages];
    people=a.contacts||[];pending=a.pending||[];groups=a.groups||[];groupName=a.room_name||groupName;$('groupName').textContent=groupName;renderGroups();if(!isAdmin&&viewingMessage&&!a.messages.some(m=>m.id===viewingMessage.id)&&roomMessages.length<200)closeViewer();renderOnline(a.online||[]);renderRooms();render(roomMessages);queueReads();$('older').hidden=!(isAdmin&&more);
   }
