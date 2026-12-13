@@ -98,7 +98,7 @@ function renderRooms(){
 }
 function renderGroups(){
  if(!isAdmin)return;
- const bar=$('groupbar'),sig=JSON.stringify([groupId,groups]);if(bar.dataset.sig===sig)return;bar.dataset.sig=sig;
+ const bar=$('groupbar'),sig=JSON.stringify([groupId,groups,memberRequests]);if(bar.dataset.sig===sig)return;bar.dataset.sig=sig;
  const sel=$('groupSelect');sel.replaceChildren();
  for(const g of groups.length?groups:[{id:groupId,name:groupName,active:1}]){const op=document.createElement('option');op.value=g.id;op.textContent=g.name+(g.active?'':' · بسته')+(g.unread||g.requests?' ●':'');sel.append(op);}
  sel.value=groupId;const g=groups.find(g=>g.id===groupId);
@@ -193,8 +193,8 @@ async function loadAdmissions(){
   const r=await(await api(tab==='member'?'/api/members':'/api/admissions')).json();
   if(e!==epoch||rv!==roomVersion||tab!==admissionTab||!$('admissionDialog').open)return;
   const list=$('admissionList'),items=tab==='member'?r.members:r.requests;
-  if(list.dataset.signature===JSON.stringify([tab,items,r.rooms]))return;
-  list.dataset.signature=JSON.stringify([tab,items,r.rooms]);list.replaceChildren();
+  if(list.dataset.signature===JSON.stringify([tab,items,(r.rooms||[]).map(g=>[g.id,g.name,g.active])]))return;
+  list.dataset.signature=JSON.stringify([tab,items,(r.rooms||[]).map(g=>[g.id,g.name,g.active])]);list.replaceChildren();
   for(const item of items){
    const row=document.createElement('div');row.className='file-row';const info=document.createElement('div');
    const title=document.createElement('strong');title.textContent=item.nick||'بدون نام';
