@@ -6,15 +6,34 @@ Independent server-hosted Persian chat; administrator and user passwords are req
 
 ```bash
 curl -fL https://raw.githubusercontent.com/smorad3363/gritos/private-chat/private-chat/install.sh -o install-private.sh
-sudo bash install-private.sh YOUR_DOMAIN
+sudo bash install-private.sh
 ```
 
 This installer requires a clean server or a compatible installation. Existing custom deployments must be migrated with a backup.
 
-## Privacy and data
+## Rooms and administration
 
-Normal users can message the public room or the administrator privately. Only administrators see the online user list, and can retrieve retained text and media. The login page explicitly informs users that expiry and one-time viewing apply to ordinary users and the administrator retains content. Data on standard installations: `/var/lib/simple-chat/` (SQLite database and media). Password files are local only. Never commit runtime data, secrets, or certificates. Browser screenshot blocking is not guaranteed. Storage capacity is finite.
+- The original room and its password continue to work after upgrading.
+- Administrators can create randomly named rooms with independent passwords, switch between rooms, rotate passwords, close or reopen rooms, and delete additional rooms.
+- Users enter only the room matching their password. Names persist in the same browser and room until the user is kicked.
+- Kicking revokes all current sessions of that user in the selected room and hides their previous conversations from both sides. The user can rejoin with their name and room password; this is not a permanent ban.
+- One check marks a server-accepted message; two checks indicate that the intended recipient (or at least one other room participant for public messages) has seen it. Dots mark unread chats without sound.
+- Users may delete their own messages for everyone; administrators may delete any room message. Ordinary deletion retains the administrative archive. A separate confirmed action deletes active database records and media files. Kicking offers the same retention choice, but retained kicked-user conversations are hidden from chat and exports; retained files are accessible only in the administrator's room file manager.
+- Existing backups and already downloaded copies are not erased by active-data deletion.
+
+## Data
+
+Standard installations use `/var/lib/simple-chat/`. Offline installations use `/opt/private-chat-local/data/`. Keep the database, media and local key files together when backing up. Never commit runtime data, secrets, or certificates. Users are informed about administrator retention; storage capacity is finite. Browser screenshot blocking is not guaranteed.
 
 ## Offline
 
-The `offline/` directory contains the private installer and TLS launcher. The portable Python runtime, extras, and packaged app are required separately; these source files alone are not a complete offline ZIP.
+Extract `private-chat/offline/private-offline-linux-amd64.zip` and run `sudo bash install.sh LOCAL_IP`. The online and offline installers use the same source payload. The offline installation includes its local runtime and a TLS launcher.
+
+## Tests
+
+```bash
+python3 private-chat/test_api.py
+node --check private-chat/app.js
+```
+
+The API test uses an isolated temporary database and synthetic messages.
