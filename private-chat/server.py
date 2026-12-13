@@ -39,6 +39,8 @@ with db() as c:
     if "recipient" not in {r["name"] for r in c.execute("PRAGMA table_info(messages)")}:
         c.execute("ALTER TABLE messages ADD COLUMN recipient TEXT")
     c.execute("CREATE INDEX IF NOT EXISTS messages_recipient ON messages(recipient,id)")
+    c.execute("CREATE TABLE IF NOT EXISTS message_reads(message_id INTEGER NOT NULL, uid TEXT NOT NULL, read_at INTEGER NOT NULL, PRIMARY KEY(message_id,uid))")
+    c.execute("CREATE INDEX IF NOT EXISTS message_reads_uid ON message_reads(uid,message_id)")
 KEY=(DATA/"room.key").read_text().strip()
 ADMIN_KEY=(DATA/"admin.key").read_text().strip()
 ADMIN_UID="admin"
@@ -199,8 +201,8 @@ class Handler(BaseHTTPRequestHandler):
                 if before<0:raise Error(400,"درخواست نامعتبر")
                 with db() as c:
                     peer=target_for(c,s,peer)
-                    args=[s["uid"]]
-                    sql="SELECT m.*, EXISTS(SELECT 1 FROM media_views v WHERE v.message_id=m.id AND v.uid=?) AS seen FROM messages m WHERE "
+                    args=[s["uid"],s["uid"]]
+                    sql="SELECT m.*, EXISTS(SELECT 1 FROM media_views v WHERE v.message_id=m.id AND v.uid=?) AS seen, EXISTS(SELECT 1 FROM message_reads rr WHERE rr.message_id=m.id AND rr.uid=?) AS read_by_me, EXISTS(SELECT 1 FROM message_reads rr WHERE rr.message_id=m.id AND rr.uid<>m.uid AND (m.recipient IS NULL OR rr.uid=m.recipient)) AS read_by_other FROM messages m WHERE "
                     if peer:
                         sql+="((m.uid=? AND m.recipient=?) OR (m.uid=? AND m.recipient=?))"
                         args.extend([s["uid"],peer,peer,s["uid"]])
@@ -213,10 +215,28 @@ class Handler(BaseHTTPRequestHandler):
                     users=c.execute("SELECT uid,nick FROM identities ORDER BY nick").fetchall() if admin else []
                     pending=[]
                     if not before:
-                        pending=c.execute("SELECT uid,recipient,MAX(id) AS latest FROM messages WHERE recipient=? "+("" if admin else "AND (expires IS NULL OR expires>?) ")+"GROUP BY uid,recipient",(s["uid"],) if admin else (s["uid"],now())).fetchall()
+                        unread_sql="SELECT CASE WHEN m.recipient IS NULL THEN '' ELSE m.uid END AS uid, MAX(m.id) AS latest FROM messages m WHERE m.uid<>? AND (m.recipient IS NULL OR m.recipient=?) AND NOT EXISTS(SELECT 1 FROM message_reads rr WHERE rr.message_id=m.id AND rr.uid=?)"
+                        unread_args=[s["uid"]]*3
+                        if not admin:
+                            unread_sql+=" AND (m.expires IS NULL OR m.expires>?)";unread_args.append(now())
+                        pending=c.execute(unread_sql+" GROUP BY CASE WHEN m.recipient IS NULL THEN '' ELSE m.uid END",unread_args).fetchall()
                 def msg(r):
-                    return {"id":r["id"],"nick":r["nick"],"mine":r["uid"]==s["uid"],"admin":r["uid"]==ADMIN_UID,"kind":r["kind"],"text":r["body"] if r["kind"]=="text" else None,"mime":r["mime"],"created":r["created"],"expires":r["expires"],"consumed":False if admin else bool(r["consumed"] or r["seen"]),"expired":bool(r["expires"] and r["expires"]<=now())}
+                    return {"id":r["id"],"nick":r["nick"],"mine":r["uid"]==s["uid"],"admin":r["uid"]==ADMIN_UID,"kind":r["kind"],"text":r["body"] if r["kind"]=="text" else None,"mime":r["mime"],"created":r["created"],"expires":r["expires"],"consumed":False if admin else bool(r["consumed"] or r["seen"]),"expired":bool(r["expires"] and r["expires"]<=now()),"read_by_me":bool(r["read_by_me"]),"read":bool(r["read_by_other"]) if r["uid"]==s["uid"] else False}
                 self.out(200,{"online":[{"nick":u["nick"],"uid":u["uid"],"mine":u["uid"]==s["uid"]} for u in online],"contacts":[{"uid":u["uid"],"nick":u["nick"]} for u in users],"pending":[{"uid":u["uid"],"latest":u["latest"]} for u in pending],"messages":[msg(r) for r in reversed(rows[:200])],"more":len(rows)>200});return
+            if p=="/api/read" and method=="POST":
+                a=self.jbody()
+                ids=a.get("ids")
+                if not isinstance(ids,list) or len(ids)>200 or any(type(i) is not int or not 1<=i<10**15 for i in ids):
+                    raise Error(400,"شناسه پیام نامعتبر است.")
+                uid=s["uid"]; t=now()
+                if ids:
+                    marks=",".join("?" for _ in ids)
+                    sql="INSERT OR IGNORE INTO message_reads(message_id,uid,read_at) SELECT id,?,? FROM messages WHERE id IN ("+marks+") AND uid<>? AND (recipient IS NULL OR recipient=?)"
+                    args=[uid,t,*ids,uid,uid]
+                    if uid!=ADMIN_UID:
+                        sql+=" AND (expires IS NULL OR expires>?)";args.append(t)
+                    with db() as c:c.execute(sql,args)
+                self.out(200,{"ok":True});return
             if p=="/api/export" and method=="GET":
                 if s["uid"]!=ADMIN_UID:raise Error(403,"فقط مدیر")
                 q=parse_qs(urlsplit(self.path).query)
