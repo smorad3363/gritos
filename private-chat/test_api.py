@@ -33,8 +33,19 @@ with tempfile.TemporaryDirectory(prefix="chat-regression-") as tmp:
         except urllib.error.HTTPError as e:status=e.code;content=e.read();headers=e.headers
         if status!=expected:raise AssertionError((path,status,expected,content[:400]))
         return (json.loads(content) if headers.get("Content-Type","").startswith("application/json") else content),headers
+    room_ids={"test-room-key":"default"}
+    def approve(rid,nick):
+        rows=req("/api/admissions?room="+rid,admin)[0]["requests"]
+        item=next(x for x in rows if x["nick"]==nick and x["status"]=="pending")
+        req("/api/admissions?room="+rid,admin,{"uid":item["uid"],"action":"approve"})
+        return item
     def login(code,nick=""):
         r,h=req("/api/login",body={"key":code,"nick":nick})
+        cookie=h.get("Set-Cookie","").split(";")[0]
+        if r["status"]=="pending":
+            check("token" not in r,"guest needs approval")
+            approve(room_ids[code],nick)
+            r,h=req("/api/login",body={"key":code,"nick":""},cookie=cookie)
         return r["token"],r,h.get("Set-Cookie","").split(";")[0]
     def msg(t,rid="default",peer=""):
         return req("/api/messages?room="+rid+("&peer="+peer if peer else ""),t)[0]
@@ -54,6 +65,7 @@ with tempfile.TemporaryDirectory(prefix="chat-regression-") as tmp:
         r1=req("/api/rooms",admin,{"action":"create","password":"unique-room-one"})[0]
         r2=req("/api/rooms",admin,{"action":"create","password":"unique-room-two"})[0]
         a,b=r1["room"],r2["room"]
+        room_ids.update({"unique-room-one":a,"unique-room-two":b,"new-room-password":b})
         check(a!=b and r1["name"]!=r2["name"],"random independent rooms")
         req("/api/rooms",admin,{"action":"create","password":"unique-room-one"},expected=409)
         x,_,xc=login("unique-room-one","Bob")
@@ -102,6 +114,9 @@ with tempfile.TemporaryDirectory(prefix="chat-regression-") as tmp:
         missing,_=req("/api/login",body={"key":"unique-room-one","nick":""},cookie=xc,expected=422)
         check(missing["code"]=="name_required","fresh name required after kick")
         x3,_=req("/api/login",body={"key":"unique-room-one","nick":"Bob Again"},cookie=xc)
+        check(x3["status"]=="pending" and "token" not in x3,"kicked user requires fresh approval")
+        approve(a,"Bob Again")
+        x3,_=req("/api/login",body={"key":"unique-room-one","nick":""},cookie=xc)
         check(x3["nick"]=="Bob Again","kicked user can rejoin")
         check(not msg(x3["token"],a,"admin")["messages"],"rejoined user has no previous private chat")
         req("/api/kick?room="+a,admin,{"uid":uid,"permanent":True})
@@ -118,6 +133,33 @@ with tempfile.TemporaryDirectory(prefix="chat-regression-") as tmp:
         req("/api/messages?room="+b,admin,expected=404)
         check(find(msg(admin),"legacy content"),"original room preserved")
         check(msg(u)["room"]=="default","original room password works")
+        credentials={"key":"test-room-key","mode":"register","phone":"09120000000","nick":"Registered","password":"synthetic-test-password"}
+        r,_=req("/api/login",body=credentials)
+        check(r["status"]=="pending" and "token" not in r,"registration waits for approval")
+        req("/api/login",body=credentials,expected=409)
+        login_data={**credentials,"mode":"member","nick":"","phone":"+989120000000"}
+        r,_=req("/api/login",body=login_data)
+        check(r["status"]=="pending" and "token" not in r,"unapproved member cannot enter")
+        item=approve("default","Registered")
+        check(item["kind"]=="member" and item["phone"]=="+989120000000","admin sees normalized phone")
+        req("/api/login",body={**login_data,"password":"incorrect-test-password"},expected=403)
+        r,_=req("/api/login",body=login_data)
+        check(r["status"]=="approved" and r["nick"]=="Registered","member login by phone and password")
+        member_token=r["token"]
+        check("phone" not in json.dumps(msg(member_token)),"phone not disclosed in public room")
+        req("/api/admissions",member_token,expected=403)
+        req("/api/admissions",admin,{"uid":item["uid"],"action":"reject"})
+        req("/api/messages",member_token,expected=401)
+        r,_=req("/api/login",body=login_data)
+        check(r["status"]=="rejected" and "token" not in r,"reject revokes access")
+        pending,h=req("/api/login",body={"key":"test-room-key","nick":"Rejected Guest"})
+        gc=h.get("Set-Cookie","").split(";")[0]
+        guests=req("/api/admissions",admin)[0]["requests"]
+        guest=next(x for x in guests if x["nick"]=="Rejected Guest")
+        check(guest["kind"]=="guest" and guest["phone"] is None,"guest no phone")
+        req("/api/admissions",admin,{"uid":guest["uid"],"action":"reject"})
+        r,_=req("/api/login",body={"key":"test-room-key","nick":""},cookie=gc)
+        check(r["status"]=="rejected" and "token" not in r,"guest rejection works")
         print("ALL TESTS PASSED",flush=True)
     finally:
         proc.terminate()
