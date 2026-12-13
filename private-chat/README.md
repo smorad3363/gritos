@@ -11,6 +11,14 @@ sudo bash install-private.sh
 
 This installer requires a clean server or a compatible installation. Existing custom deployments must be migrated with a backup.
 
+## Admission and accounts
+
+- Guests use a room code and their name, remembered in the same browser.
+- Members register with a room code, name, mobile number and personal password of at least eight characters. Returning members use their number, personal password and room code. Passwords are salted and hashed.
+- Both guests and members must be approved by the administrator for each room. Rejecting access revokes the user's sessions for that room. Kicking requires a new admission request.
+- Mobile numbers are self-reported and visible only in the administrator's requests panel. No SMS verification service is configured; the administrator should verify a number independently before approving it.
+- On upgrade, ordinary existing sessions are invalidated once, and users request approval on their next login. The administrator's existing login remains valid.
+
 ## Rooms and administration
 
 - The original room and its password continue to work after upgrading.
