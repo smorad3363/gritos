@@ -7,11 +7,24 @@ if [[ -z "$host" || ! "$host" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*[a-zA-Z0-9]$ || "$hos
 base=/opt/gritos-fa
 site=/etc/nginx/sites-available/gritos-fa
 root=/var/www/gritos-fa
-if [[ ! -f "$site" ]] && ss -H -ltn '( sport = :80 or sport = :443 )' | grep -q .; then echo 'Ports 80/443 already in use; refusing to alter existing services.' >&2; exit 1; fi
 if [[ -f "$base/host" && $(cat "$base/host") != "$host" ]]; then echo 'This installation already uses another hostname.' >&2; exit 1; fi
+if [[ ! -f "$site" ]]; then
+  listeners=$(ss -H -ltnp '( sport = :80 or sport = :443 )')
+  if [[ -n "$listeners" ]]; then
+    # A previous attempt can have installed nginx before reaching site creation.
+    if [[ ! -f "$base/host" || $(cat "$base/host") != "$host" ]] ||
+       [[ -n $(ss -H -ltn 'sport = :443') ]] ||
+       grep -qv '"nginx"' <<< "$listeners" ||
+       [[ -n $(find /etc/nginx/sites-enabled -mindepth 1 -maxdepth 1 ! -name default -print -quit 2>/dev/null) ]] ||
+       [[ -n $(find /etc/nginx/conf.d -maxdepth 1 -name '*.conf' -print -quit 2>/dev/null) ]]; then
+      echo 'Ports 80/443 already in use; refusing to alter existing services.' >&2; exit 1
+    fi
+    echo 'Resuming previous Gritos installation.'
+  fi
+fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq git curl ca-certificates nginx python3-venv xz-utils
+apt-get install -y -qq git curl ca-certificates nginx python3-venv xz-utils libatomic1
 mkdir -p "$base" "$root" /var/www/gritos-acme
 printf '%s\n' "$host" > "$base/host"
 case $(uname -m) in x86_64) arch=x64;; aarch64) arch=arm64;; *) echo 'Unsupported CPU architecture' >&2; exit 1;; esac
@@ -27,6 +40,8 @@ if [[ ! -x "$base/node/bin/node" ]]; then
   rm -rf "$tmp"
 fi
 export PATH="$base/node/bin:$PATH"
+node --version
+npm --version
 if [[ ! -d "$base/source/.git" ]]; then
   git clone --branch main --single-branch https://github.com/smorad3363/gritos.git "$base/source"
 else
