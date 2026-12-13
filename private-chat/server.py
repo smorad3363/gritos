@@ -373,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:before=int(q.get("before",["0"])[0])
                 except ValueError:raise Error(400,"درخواست نامعتبر")
                 with db() as c:
-                    sql="SELECT id,nick,mime,size,created,expires,deleted_at FROM messages WHERE room_id=? AND kicked_at IS NULL AND kind='media'"
+                    sql="SELECT id,nick,mime,size,created,expires,deleted_at FROM messages WHERE room_id=? AND kind='media'"
                     args=[room]
                     if before:sql+=" AND id<?";args.append(before)
                     rows=c.execute(sql+" ORDER BY id DESC LIMIT 101",args).fetchall()
