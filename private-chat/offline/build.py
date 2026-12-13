@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a self-contained private offline ZIP from the existing public runtime bundle."""
 from pathlib import Path
-import base64, hashlib, re, zipfile
+import base64, gzip, hashlib, io, re, tarfile, zipfile
 
 root = Path(__file__).resolve().parents[2]
 private = root / "private-chat"
@@ -11,7 +11,19 @@ online = (private / "install.sh").read_text()
 m = re.search(r"<<'PAYLOAD' \| tar -xz -C \"\$tmp\"\n(.*?)\nPAYLOAD", online, re.S)
 if not m:
     raise RuntimeError("Missing application payload in online installer")
-app = base64.b64decode(m.group(1))
+# Build both installers from the same five source files, deterministically.
+buf = io.BytesIO()
+with tarfile.open(fileobj=buf, mode="w") as tar:
+    for name in ("server.py", "app.js", "index.html", "style.css", "sw.js"):
+        contents = (private / name).read_bytes()
+        info = tarfile.TarInfo(name)
+        info.size = len(contents)
+        info.mode = 0o644
+        info.mtime = 0
+        tar.addfile(info, io.BytesIO(contents))
+app = gzip.compress(buf.getvalue(), mtime=0)
+online = online[:m.start(1)] + base64.encodebytes(app).decode().rstrip("\n") + online[m.end(1):]
+(private / "install.sh").write_text(online)
 with zipfile.ZipFile(runtime) as z:
     sums = dict((name, digest) for digest, name in (line.split("  ", 1) for line in z.read("SHA256SUMS").decode().splitlines() if line.strip()))
     data = {}
