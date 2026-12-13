@@ -210,7 +210,14 @@ async function loadAdmissions(){
    for(const [action,label] of [['approve','تأیید'],['reject','رد']]){
     if(action==='reject'&&item.status==='rejected'||action==='approve'&&((tab==='guest'&&item.status==='approved')||(tab==='member'&&!item.nick)))continue;
     const b=document.createElement('button');b.type='button';b.textContent=label;b.className=action==='reject'?'danger':'primary';
-    b.onclick=async()=>{if(action==='approve'&&tab==='member'&&!select.value){select.focus();return;}b.disabled=true;try{await json(tab==='member'?'/api/members':'/api/admissions',{uid:item.uid,action,room:select?.value});delete list.dataset.signature;await loadAdmissions();await refresh();}catch(err){notice(err.message);}finally{b.disabled=false;}};actions.append(b);
+    b.onclick=async()=>{
+     const targetRoom=select?.value;if(action==='approve'&&tab==='member'&&!targetRoom){select.focus();return;}
+     const selectedName=select?.selectedOptions[0]?.textContent||'';
+     const title=action==='reject'?'رد '+item.nick+'؟':item.status==='rejected'?'تأیید مجدد '+item.nick+'؟':item.status==='approved'?'تغییر روم '+item.nick+'؟':'تأیید '+item.nick+'؟';
+     const choice=await decide(title+(action==='approve'&&selectedName?' · '+selectedName:''),[['ok',action==='reject'?'رد':item.status==='approved'?'تغییر':'تأیید',action==='reject'],['cancel','انصراف']]);
+     if(choice!=='ok'||e!==epoch||rv!==roomVersion||tab!==admissionTab||!$('admissionDialog').open)return;
+     b.disabled=true;try{await json(tab==='member'?'/api/members':'/api/admissions',{uid:item.uid,action,room:targetRoom});delete list.dataset.signature;await loadAdmissions();await refresh();}catch(err){notice(err.message);}finally{b.disabled=false;}
+    };actions.append(b);
    }
    row.append(actions);list.append(row);
   }
