@@ -10,3 +10,5 @@
 .name-field{display:grid;gap:6px}.name-field input{width:100%;min-width:0}
 
 .login-modes{display:flex;gap:6px}.login-modes button{flex:1;padding:9px 5px;font-size:13px}.login-modes .selected{background:#177d70;border-color:#228d80}#phone,#personalPassword{direction:ltr}#admissionList{max-height:65dvh;overflow:auto}#admissions.has-requests{border-color:#e7a740}#requestCount:not(:empty){color:#fbbf24}
+
+.admission-tabs{display:flex;gap:6px;margin-bottom:8px}.admission-tabs button{flex:1}.admission-tabs .selected{background:#177d70;border-color:#228d80}.file-actions select{max-width:170px;font-size:12px;padding:6px}
