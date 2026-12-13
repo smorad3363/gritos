@@ -63,6 +63,8 @@ with db() as c:
     first_approval=c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='admissions'").fetchone() is None
     c.execute("CREATE TABLE IF NOT EXISTS admissions(room_id TEXT NOT NULL,uid TEXT NOT NULL,kind TEXT NOT NULL,status TEXT NOT NULL,requested INTEGER NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(room_id,uid))")
     c.execute("CREATE INDEX IF NOT EXISTS admissions_status ON admissions(room_id,status)")
+    if "guest_note" not in {r["name"] for r in c.execute("PRAGMA table_info(admissions)")}:
+        c.execute("ALTER TABLE admissions ADD COLUMN guest_note TEXT NOT NULL DEFAULT ''")
     if "used" not in {r["name"] for r in c.execute("PRAGMA table_info(admissions)")}:
         c.execute("ALTER TABLE admissions ADD COLUMN used INTEGER NOT NULL DEFAULT 0")
         c.execute("UPDATE admissions SET used=1 WHERE kind='guest' AND status='approved'")
@@ -328,18 +330,23 @@ class Handler(BaseHTTPRequestHandler):
                             if mode=="guest" and not identity:
                                 c.execute("INSERT INTO identities(device_hash,uid,nick,named) VALUES (?,?,?,1)",(digest(device),uid,nick))
                             c.execute("INSERT INTO room_members(room_id,uid,nick,named) VALUES (?,?,?,1) ON CONFLICT(room_id,uid) DO UPDATE SET nick=excluded.nick,named=1",(rid,uid,nick))
+                        guest_note=a.get("guest_note","")
+                        if not isinstance(guest_note,str) or len(guest_note)>500:raise Error(422,"پیام حداکثر ۵۰۰ کاراکتر است.")
+                        guest_note=guest_note.strip()
                         admission=c.execute("SELECT * FROM admissions WHERE room_id=? AND uid=?",(rid,uid)).fetchone()
                         if not admission:
-                            c.execute("INSERT INTO admissions(room_id,uid,kind,status,requested,updated) VALUES (?,?,?,'pending',?,?)",(rid,uid,kind,t,t))
+                            c.execute("INSERT INTO admissions(room_id,uid,kind,status,requested,updated,guest_note) VALUES (?,?,?,'pending',?,?,?)",(rid,uid,kind,t,t,guest_note))
                             status="pending"
                         else:
                             status=admission["status"]
                             if status=="approved" and admission["used"] and not c.execute("SELECT 1 FROM sessions WHERE room_id=? AND uid=? AND until>?",(rid,uid,t)).fetchone():
-                                c.execute("UPDATE admissions SET status='pending',used=0,requested=?,updated=? WHERE room_id=? AND uid=?",(t,t,rid,uid))
+                                c.execute("UPDATE admissions SET status='pending',used=0,requested=?,updated=?,guest_note=? WHERE room_id=? AND uid=?",(t,t,guest_note,rid,uid))
                                 status="pending"
                             if status=="rejected" and a.get("retry") is True and t-admission["updated"]>=30:
-                                c.execute("UPDATE admissions SET status='pending',requested=?,updated=? WHERE room_id=? AND uid=?",(t,t,rid,uid))
+                                c.execute("UPDATE admissions SET status='pending',requested=?,updated=?,guest_note=? WHERE room_id=? AND uid=?",(t,t,guest_note,rid,uid))
                                 status="pending"
+                            if status=="pending" and "guest_note" in a:
+                                c.execute("UPDATE admissions SET guest_note=? WHERE room_id=? AND uid=?",(guest_note,rid,uid))
                     if status=="approved":
                         if not is_admin:c.execute("UPDATE admissions SET used=1 WHERE room_id=? AND uid=?",(rid,uid))
                         c.execute("DELETE FROM sessions WHERE until<=?",(t,))
@@ -441,7 +448,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.out(200,{"ok":True});return
                 if method=="GET":
                     with db() as c:
-                        rows=c.execute("SELECT a.uid,a.kind,a.status,a.requested,m.nick,acc.phone FROM admissions a JOIN room_members m ON m.uid=a.uid AND m.room_id=a.room_id LEFT JOIN accounts acc ON acc.uid=a.uid WHERE a.room_id=? AND a.kind='guest' ORDER BY CASE a.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,a.requested DESC",(room,)).fetchall()
+                        rows=c.execute("SELECT a.uid,a.kind,a.status,a.requested,a.guest_note,m.nick,acc.phone FROM admissions a JOIN room_members m ON m.uid=a.uid AND m.room_id=a.room_id LEFT JOIN accounts acc ON acc.uid=a.uid WHERE a.room_id=? AND a.kind='guest' ORDER BY CASE a.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,a.requested DESC",(room,)).fetchall()
                     self.out(200,{"requests":[dict(r) for r in rows]});return
             if p=="/api/messages" and method=="GET":
                 admin=s["uid"]==ADMIN_UID
