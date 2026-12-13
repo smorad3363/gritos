@@ -44,6 +44,8 @@ with db() as c:
     c.execute("CREATE INDEX IF NOT EXISTS message_reads_uid ON message_reads(uid,message_id)")
     c.execute("CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, name TEXT NOT NULL, password_hash TEXT UNIQUE, active INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL)")
     c.execute("INSERT OR IGNORE INTO rooms(id,name,active,created) VALUES ('default','روم اصلی',1,0)")
+    if "revision" not in {r["name"] for r in c.execute("PRAGMA table_info(rooms)")}:
+        c.execute("ALTER TABLE rooms ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
     c.execute("CREATE TABLE IF NOT EXISTS room_members(room_id TEXT NOT NULL,uid TEXT NOT NULL,nick TEXT NOT NULL,named INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(room_id,uid))")
     if "room_id" not in {r["name"] for r in c.execute("PRAGMA table_info(messages)")}:
         c.execute("ALTER TABLE messages ADD COLUMN room_id TEXT NOT NULL DEFAULT 'default'")
@@ -75,7 +77,7 @@ def room_code(c,value):
     if code in (KEY,ADMIN_KEY) or c.execute("SELECT 1 FROM rooms WHERE password_hash=?",(room_hash(code),)).fetchone():raise Error(409,"این رمز از قبل استفاده شده است.")
     return code
 def list_rooms(c):
-    return [dict(r) for r in c.execute("SELECT r.id,r.name,r.active,r.created,(SELECT COUNT(*) FROM room_members m WHERE m.room_id=r.id AND m.named=1) AS members FROM rooms r ORDER BY r.created,r.id")]
+    return [dict(r) for r in c.execute("SELECT r.id,r.name,r.active,r.created,(SELECT COUNT(*) FROM room_members m WHERE m.room_id=r.id AND m.named=1) AS members,EXISTS(SELECT 1 FROM messages m WHERE m.room_id=r.id AND m.deleted_at IS NULL AND m.uid<>'admin' AND (m.recipient IS NULL OR m.recipient='admin') AND NOT EXISTS(SELECT 1 FROM message_reads mr WHERE mr.message_id=m.id AND mr.uid='admin')) AS unread FROM rooms r ORDER BY r.created,r.id")]
 def purge_messages(c,where,args):
     files=[r["body"] for r in c.execute("SELECT body FROM messages WHERE kind='media' AND "+where,args) if re.fullmatch(r"[a-f0-9]{64}",r["body"])]
     c.execute("DELETE FROM media_views WHERE message_id IN (SELECT id FROM messages WHERE "+where+")",args)
@@ -253,7 +255,7 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute("BEGIN IMMEDIATE");require_session(c,s)
                         if action=="create":
                             code=room_code(c,a.get("password"))
-                            rid=secrets.token_hex(16);name="Room-"+secrets.token_hex(4).upper()
+                            rid=secrets.token_hex(16);name="Room-"+secrets.token_hex(6).upper()
                             c.execute("INSERT INTO rooms(id,name,password_hash,active,created) VALUES (?,?,?,1,?)",(rid,name,room_hash(code),now()))
                         else:
                             if not isinstance(rid,str):raise Error(400,"روم نامعتبر است.")
@@ -315,7 +317,7 @@ class Handler(BaseHTTPRequestHandler):
                         pending=c.execute(unread_sql+" GROUP BY CASE WHEN m.recipient IS NULL THEN '' ELSE m.uid END",unread_args).fetchall()
                 def msg(r):
                     return {"id":r["id"],"nick":r["nick"],"mine":r["uid"]==s["uid"],"admin":r["uid"]==ADMIN_UID,"kind":r["kind"],"text":r["body"] if r["kind"]=="text" else None,"mime":r["mime"],"created":r["created"],"expires":r["expires"],"consumed":False if admin else bool(r["consumed"] or r["seen"]),"expired":bool(r["expires"] and r["expires"]<=now()),"read_by_me":bool(r["read_by_me"]),"read":bool(r["read_by_other"]) if r["uid"]==s["uid"] else False,"deleted":bool(r["deleted_at"])}
-                self.out(200,{"room":room,"room_name":room_row["name"],"groups":groups,"online":[{"nick":u["nick"],"uid":u["uid"],"mine":u["uid"]==s["uid"]} for u in online],"contacts":[{"uid":u["uid"],"nick":u["nick"]} for u in users],"pending":[{"uid":u["uid"],"latest":u["latest"]} for u in pending],"messages":[msg(r) for r in reversed(rows[:200])],"more":len(rows)>200});return
+                self.out(200,{"room":room,"room_name":room_row["name"],"revision":room_row["revision"],"groups":groups,"online":[{"nick":u["nick"],"uid":u["uid"],"mine":u["uid"]==s["uid"]} for u in online],"contacts":[{"uid":u["uid"],"nick":u["nick"]} for u in users],"pending":[{"uid":u["uid"],"latest":u["latest"]} for u in pending],"messages":[msg(r) for r in reversed(rows[:200])],"more":len(rows)>200});return
             if p=="/api/read" and method=="POST":
                 a=self.jbody()
                 ids=a.get("ids")
@@ -344,6 +346,7 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         files=[]
                         c.execute("UPDATE messages SET deleted_at=? WHERE id=? AND room_id=?",(now(),mid,room))
+                    c.execute("UPDATE rooms SET revision=revision+1 WHERE id=?",(room,))
                 remove_media(files)
                 self.out(200,{"ok":True});return
             if p=="/api/kick" and method=="POST":
@@ -358,6 +361,7 @@ class Handler(BaseHTTPRequestHandler):
                     files=[]
                     if a.get("permanent") is True:files=purge_messages(c,where,args)
                     else:c.execute("UPDATE messages SET deleted_at=? WHERE "+where,(now(),*args))
+                    c.execute("UPDATE rooms SET revision=revision+1 WHERE id=?",(room,))
                 remove_media(files)
                 self.out(200,{"ok":True});return
             if p=="/api/files" and method=="GET":
@@ -387,6 +391,7 @@ class Handler(BaseHTTPRequestHandler):
                 if ttl not in (0,30,300,3600) or not 1<=len(body)<=4000: raise Error(400,"متن یا زمان حذف نامعتبر است.")
                 with db() as c:
                     c.execute("BEGIN IMMEDIATE");require_session(c,s)
+                    if not c.execute("SELECT 1 FROM rooms WHERE id=?",(room,)).fetchone():raise Error(404,"روم پیدا نشد.")
                     recipient=target_for(c,s,a.get("peer"),room)
                     c.execute("INSERT INTO messages(uid,nick,kind,body,created,expires,recipient,room_id) VALUES (?,?,?,?,?,?,?,?)",(s["uid"],s["nick"],"text",body,now(),now()+ttl if ttl else None,recipient,room))
                 self.out(200,{"ok":True}); return
